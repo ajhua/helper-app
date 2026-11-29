@@ -4,7 +4,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Helper — Personal Academic &amp; Productivity Hub</title>
-  <link rel="manifest" href="manifest.json">
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -163,6 +162,10 @@
 
       <!-- Right Actions -->
       <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <button id="profileBtn" type="button" class="px-2.5 py-1.5 rounded-xl surface border border-theme hover:opacity-80 transition flex items-center gap-2 text-sm" title="Switch or create profile">
+          <span id="profileAvatar" class="w-6 h-6 rounded-full btn-accent text-xs font-bold flex items-center justify-center">A</span>
+          <span id="profileNameDisplay" class="hidden sm:inline font-medium max-w-[90px] truncate">Alex</span>
+        </button>
         <button id="quickAddBtn" type="button" class="btn-accent px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-1.5 shadow-sm transition">
           <i data-lucide="plus" class="w-4 h-4"></i>
           <span class="hidden md:inline">Quick Add</span>
@@ -174,10 +177,7 @@
       </div>
     </div>
 
-    <!-- Mobile/Tablet Nav Strip -->
-    <nav id="mobileNavStrip" class="lg:hidden border-t border-theme px-3 py-1.5 flex items-center gap-1 overflow-x-auto text-xs">
-      <!-- Populated by JS -->
-    </nav>
+
   </header>
 
   <!-- Main Workspace -->
@@ -248,6 +248,12 @@
   <script>
     (function () {
       const STORAGE_KEY = 'helper_app_state_v1';
+      const MULTI_KEY = 'helper_app_multi_v1';
+      // Optional: Paste your free Firebase Realtime Database URL here before hosting (e.g. "https://your-app-default-rtdb.firebaseio.com")
+      const DEFAULT_CLOUD_DB_URL = '';
+      const FILE_DB_NAME = 'helper_files_db';
+      const FILE_STORE = 'files';
+      const memoryFileCache = {};
 
       const ACCENTS = {
         indigo: { hex: '#4f46e5', hover: '#4338ca', soft: '#eef2ff', text: '#4338ca' },
@@ -266,9 +272,9 @@
         { id: 'tasks', label: 'Tasks & Works', icon: 'check-square' },
         { id: 'timetable', label: 'Timetable', icon: 'calendar-clock' },
         { id: 'courses', label: 'Courses & Materials', icon: 'graduation-cap' },
-        { id: 'notes', label: 'Notes', icon: 'notebook-pen' },
+        { id: 'notes', label: 'Notes & PDFs', icon: 'notebook-pen' },
         { id: 'links', label: 'Important Links', icon: 'link' },
-        { id: 'search', label: 'Search Everything', icon: 'search' }
+        { id: 'activity', label: 'Users & Activity', icon: 'users' }
       ];
 
       function getDefaultState() {
@@ -352,18 +358,51 @@
         };
       }
 
-      function loadState() {
+      function loadStore() {
         try {
-          const raw = localStorage.getItem(STORAGE_KEY);
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (parsed && parsed.settings && parsed.courses) return parsed;
+          const multiRaw = localStorage.getItem(MULTI_KEY);
+          if (multiRaw) {
+            const parsed = JSON.parse(multiRaw);
+            if (parsed && parsed.profiles && parsed.activeProfileId && parsed.profiles[parsed.activeProfileId]) {
+              if (!Array.isArray(parsed.activityLog)) parsed.activityLog = [];
+              return parsed;
+            }
           }
-        } catch (e) {}
-        return getDefaultState();
+          const legacyRaw = localStorage.getItem(STORAGE_KEY);
+          let initial = getDefaultState();
+          if (legacyRaw) {
+            const legacyParsed = JSON.parse(legacyRaw);
+            if (legacyParsed && legacyParsed.settings && legacyParsed.courses) initial = legacyParsed;
+          }
+          const pid = 'p_default';
+          return {
+            activeProfileId: pid,
+            profiles: {
+              [pid]: {
+                id: pid,
+                name: initial.settings.userName || 'Alex',
+                createdAt: new Date().toISOString(),
+                lastActive: new Date().toISOString(),
+                data: initial
+              }
+            },
+            activityLog: [
+              { id: 'act_init', ts: new Date().toISOString(), profileId: pid, userName: initial.settings.userName || 'Alex', action: 'Session Started', detail: 'Initialized Helper workspace' }
+            ]
+          };
+        } catch (e) {
+          const initial = getDefaultState();
+          const pid = 'p_default';
+          return {
+            activeProfileId: pid,
+            profiles: { [pid]: { id: pid, name: initial.settings.userName || 'Alex', createdAt: new Date().toISOString(), lastActive: new Date().toISOString(), data: initial } },
+            activityLog: []
+          };
+        }
       }
 
-      let state = loadState();
+      let store = loadStore();
+      let state = store.profiles[store.activeProfileId].data;
       let ui = {
         activeView: 'dashboard',
         selectedCourseId: 'all',
@@ -371,6 +410,12 @@
         taskUrgencyFilter: 'all', // all | urgent | non-urgent
         taskStatusFilter: 'active', // all | active | done
         courseSubTab: 'all', // all | syllabus | tutSheets | books | notes
+        selectedNoteCourseId: null, // null = show subject cards, 'general' or courseId = show that subject
+        noteTypeFilter: 'all', // all | text | file
+        activityUserFilter: 'all',
+        cloudUsers: null,
+        cloudActivity: null,
+        cloudStatus: '', 
         searchQuery: '',
         searchCategory: 'all',
         selectedDay: getTodayName()
@@ -384,7 +429,134 @@
 
       function saveState() {
         try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+          const prof = store.profiles[store.activeProfileId];
+          if (prof) {
+            prof.name = state.settings.userName || prof.name || 'User';
+            prof.lastActive = new Date().toISOString();
+            prof.data = state;
+          }
+          localStorage.setItem(MULTI_KEY, JSON.stringify(store));
+        } catch (e) {}
+      }
+
+      function getCloudUrl() {
+        return (store.cloudUrl || DEFAULT_CLOUD_DB_URL || '').trim().replace(/\/+$/, '');
+      }
+
+      function pushCloudEvent(entry) {
+        const base = getCloudUrl();
+        if (!base || !base.startsWith('https://')) return;
+        try {
+          fetch(base + '/activity.json', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(entry)
+          }).catch(() => {});
+          fetch(base + '/users/' + encodeURIComponent(entry.profileId) + '.json', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: entry.profileId,
+              name: entry.userName,
+              lastActive: entry.ts,
+              lastAction: entry.action
+            })
+          }).catch(() => {});
+        } catch (e) {}
+      }
+
+      async function fetchCloudDashboard() {
+        const base = getCloudUrl();
+        if (!base || !base.startsWith('https://')) {
+          ui.cloudStatus = 'Enter a valid https:// Firebase Realtime Database URL to sync live users.';
+          renderMain();
+          return;
+        }
+        ui.cloudStatus = 'Syncing...';
+        renderMain();
+        try {
+          const [uRes, aRes] = await Promise.all([
+            fetch(base + '/users.json'),
+            fetch(base + '/activity.json')
+          ]);
+          const uData = await uRes.json();
+          const aData = await aRes.json();
+          ui.cloudUsers = uData ? Object.values(uData) : [];
+          ui.cloudActivity = aData ? Object.values(aData).sort((a, b) => (b.ts || '').localeCompare(a.ts || '')).slice(0, 200) : [];
+          ui.cloudStatus = 'Synced at ' + new Date().toLocaleTimeString();
+        } catch (e) {
+          ui.cloudStatus = 'Could not reach cloud database. Check URL and Firebase rules.';
+        }
+        renderMain();
+      }
+
+      function logActivity(action, detail) {
+        const prof = store.profiles[store.activeProfileId];
+        const entry = {
+          id: uid('act'),
+          ts: new Date().toISOString(),
+          profileId: store.activeProfileId,
+          userName: (state && state.settings && state.settings.userName) || (prof && prof.name) || 'User',
+          action: action,
+          detail: detail || ''
+        };
+        store.activityLog.unshift(entry);
+        if (store.activityLog.length > 250) store.activityLog = store.activityLog.slice(0, 250);
+        saveState();
+        pushCloudEvent(entry);
+      }
+
+      function openFileDB() {
+        return new Promise((resolve, reject) => {
+          if (!window.indexedDB) return reject(new Error('No IndexedDB'));
+          const req = indexedDB.open(FILE_DB_NAME, 1);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(FILE_STORE)) db.createObjectStore(FILE_STORE);
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+      }
+
+      async function saveUploadedFile(fileId, fileObj) {
+        memoryFileCache[fileId] = fileObj;
+        try {
+          const db = await openFileDB();
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction(FILE_STORE, 'readwrite');
+            tx.objectStore(FILE_STORE).put(fileObj, fileId);
+            tx.oncomplete = resolve;
+            tx.onerror = () => reject(tx.error);
+          });
+        } catch (e) {}
+      }
+
+      async function getUploadedFile(fileId) {
+        if (memoryFileCache[fileId]) return memoryFileCache[fileId];
+        try {
+          const db = await openFileDB();
+          return await new Promise((resolve, reject) => {
+            const tx = db.transaction(FILE_STORE, 'readonly');
+            const req = tx.objectStore(FILE_STORE).get(fileId);
+            req.onsuccess = () => resolve(req.result || null);
+            req.onerror = () => reject(req.error);
+          });
+        } catch (e) {
+          return null;
+        }
+      }
+
+      async function deleteUploadedFile(fileId) {
+        delete memoryFileCache[fileId];
+        try {
+          const db = await openFileDB();
+          await new Promise((resolve) => {
+            const tx = db.transaction(FILE_STORE, 'readwrite');
+            tx.objectStore(FILE_STORE).delete(fileId);
+            tx.oncomplete = resolve;
+            tx.onerror = resolve;
+          });
         } catch (e) {}
       }
 
@@ -430,6 +602,11 @@
         document.getElementById('appTitleDisplay').textContent = s.appTitle || 'Helper';
         document.getElementById('appSubtitleDisplay').textContent = s.subtitle || '';
         document.title = (s.appTitle || 'Helper') + ' — Personal Hub';
+        const uname = s.userName || 'User';
+        const pNameEl = document.getElementById('profileNameDisplay');
+        const pAvaEl = document.getElementById('profileAvatar');
+        if (pNameEl) pNameEl.textContent = uname;
+        if (pAvaEl) pAvaEl.textContent = uname.trim().charAt(0).toUpperCase() || 'U';
       }
 
       function showToast(msg) {
@@ -626,15 +803,7 @@
         document.getElementById('desktopNav').innerHTML = navHTML;
         document.getElementById('drawerNav').innerHTML = navHTML;
 
-        document.getElementById('mobileNavStrip').innerHTML = NAV_ITEMS.map(item => {
-          const active = ui.activeView === item.id;
-          return `
-            <button type="button" data-action="nav" data-view="${item.id}" class="shrink-0 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium transition ${active ? 'nav-active' : 'text-muted'}">
-              <i data-lucide="${item.icon}" class="w-3.5 h-3.5"></i>
-              <span>${esc(item.label)}</span>
-            </button>
-          `;
-        }).join('');
+
 
         // Sidebar stats
         const pendingTasks = state.tasks.filter(t => !t.done).length;
@@ -667,16 +836,22 @@
       // Main View Renderer
       function renderMain() {
         const main = document.getElementById('mainContent');
+        let html = '';
         switch (ui.activeView) {
-          case 'dashboard': main.innerHTML = renderDashboard(); break;
-          case 'tasks': main.innerHTML = renderTasksView(); break;
-          case 'timetable': main.innerHTML = renderTimetableView(); break;
-          case 'courses': main.innerHTML = renderCoursesView(); break;
-          case 'notes': main.innerHTML = renderNotesView(); break;
-          case 'links': main.innerHTML = renderLinksView(); break;
-          case 'search': main.innerHTML = renderSearchView(); break;
-          default: main.innerHTML = renderDashboard();
+          case 'dashboard': html = renderDashboard(); break;
+          case 'tasks': html = renderTasksView(); break;
+          case 'timetable': html = renderTimetableView(); break;
+          case 'courses': html = renderCoursesView(); break;
+          case 'notes': html = renderNotesView(); break;
+          case 'links': html = renderLinksView(); break;
+          case 'activity': html = renderActivityView(); break;
+          case 'search': html = renderSearchView(); break;
+          default: html = renderDashboard();
         }
+        const backBar = ui.activeView !== 'dashboard'
+          ? `<div><button type="button" data-action="nav" data-view="dashboard" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium surface border border-theme hover:opacity-80"><i data-lucide="arrow-left" class="w-3.5 h-3.5"></i> Back to Home</button></div>`
+          : '';
+        main.innerHTML = backBar + html;
         if (window.lucide) lucide.createIcons();
       }
 
@@ -697,19 +872,51 @@
           <div class="surface border border-theme rounded-2xl p-5 card-pad flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <h1 class="text-xl sm:text-2xl font-bold tracking-tight">Welcome back, ${esc(state.settings.userName || 'Student')}</h1>
-              <p class="text-sm text-muted mt-0.5">Today is ${esc(today)}. You have <strong class="text-rose-500">${urgentList.length} urgent</strong> work${urgentList.length === 1 ? '' : 's'} and <strong>${todayClasses.length}</strong> class${todayClasses.length === 1 ? '' : 'es'} scheduled.</p>
+              <p class="text-sm text-muted mt-0.5">Today is ${esc(today)}. Tap any section below to open it.</p>
             </div>
             <div class="flex flex-wrap gap-2">
               <button type="button" data-action="open-add" data-kind="task" class="px-3 py-1.5 rounded-xl text-xs font-medium surface border border-theme hover:opacity-80 flex items-center gap-1.5">
-                <i data-lucide="plus" class="w-3.5 h-3.5"></i> Add Task
+                <i data-lucide="plus" class="w-3.5 h-3.5"></i> Quick Task
               </button>
-              <button type="button" data-action="open-add" data-kind="note" class="px-3 py-1.5 rounded-xl text-xs font-medium surface border border-theme hover:opacity-80 flex items-center gap-1.5">
-                <i data-lucide="notebook-pen" class="w-3.5 h-3.5"></i> New Note
-              </button>
-              <button type="button" data-action="open-add" data-kind="link" class="px-3 py-1.5 rounded-xl text-xs font-medium surface border border-theme hover:opacity-80 flex items-center gap-1.5">
-                <i data-lucide="link" class="w-3.5 h-3.5"></i> Save Link
-              </button>
+
             </div>
+          </div>
+
+          <!-- Main Options Launcher Grid -->
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 section-gap">
+            ${[
+              { view: 'courses', title: 'Courses & Materials', desc: 'Syllabus, Tut Sheets & Books', icon: 'graduation-cap', count: state.courses.length + ' courses' },
+              { view: 'timetable', title: 'Timetable', desc: 'Weekly & daily class schedule', icon: 'calendar-clock', count: todayClasses.length + ' today' },
+              { view: 'notes', title: 'Notes & PDFs', desc: 'Tap a course for PDFs & notes', icon: 'file-text', count: state.notes.length + ' items' },
+              { view: 'tasks', title: 'Tasks & Works', desc: 'Daily, weekly, urgent & normal', icon: 'check-square', count: (dailyList.length + weeklyList.length) + ' pending' },
+              { view: 'links', title: 'Important Links', desc: 'LMS, library & saved portals', icon: 'link', count: state.links.length + ' links' },
+              { view: 'activity', title: 'Users & Activity', desc: 'Active users & action log', icon: 'users', count: Object.keys(store.profiles).length + ' profiles' }
+            ].map(card => `
+              <button type="button" data-action="nav" data-view="${card.view}" class="surface border border-theme rounded-2xl p-4 card-pad text-left hover:shadow-md hover:border-indigo-400/60 transition flex flex-col justify-between gap-3">
+                <div class="flex items-center justify-between gap-2 w-full">
+                  <div class="w-10 h-10 rounded-xl badge-accent flex items-center justify-center shrink-0">
+                    <i data-lucide="${card.icon}" class="w-5 h-5"></i>
+                  </div>
+                  <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full subtle text-muted">${esc(card.count)}</span>
+                </div>
+                <div>
+                  <div class="font-bold text-sm">${esc(card.title)}</div>
+                  <div class="text-xs text-muted mt-0.5">${esc(card.desc)}</div>
+                </div>
+              </button>
+            `).join('')}
+            <button type="button" id="hubCustomizeCardBtn" class="surface border border-theme rounded-2xl p-4 card-pad text-left hover:shadow-md hover:border-indigo-400/60 transition flex flex-col justify-between gap-3">
+              <div class="flex items-center justify-between gap-2 w-full">
+                <div class="w-10 h-10 rounded-xl badge-accent flex items-center justify-center shrink-0">
+                  <i data-lucide="sliders-horizontal" class="w-5 h-5"></i>
+                </div>
+                <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full subtle text-muted">Settings</span>
+              </div>
+              <div>
+                <div class="font-bold text-sm">Customize</div>
+                <div class="text-xs text-muted mt-0.5">Theme, colors &amp; backups</div>
+              </div>
+            </button>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-5 section-gap">
@@ -1116,25 +1323,95 @@
         `;
       }
 
+      function formatBytes(bytes) {
+        if (!bytes) return '';
+        if (bytes < 1024) return bytes + ' B';
+        if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+        return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+      }
+
       function renderNotesView() {
-        const list = state.notes.filter(n => ui.selectedCourseId === 'all' || n.courseId === ui.selectedCourseId);
+        if (!ui.selectedNoteCourseId) {
+          const generalNotes = state.notes.filter(n => !n.courseId);
+          return `
+            <div class="surface border border-theme rounded-2xl p-5 card-pad flex flex-col gap-4">
+              <div>
+                <h1 class="text-xl font-bold">Notes &amp; PDFs by Course</h1>
+                <p class="text-xs text-muted">Tap any course or subject below to view all its PDFs, Pages notes, and add new ones.</p>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                ${state.courses.map(c => {
+                  const courseNotes = state.notes.filter(n => n.courseId === c.id);
+                  const pdfCount = courseNotes.filter(n => n.fileId).length;
+                  return `
+                    <button type="button" data-action="open-note-course" data-course="${esc(c.id)}" class="p-4 rounded-2xl subtle border border-theme text-left hover:shadow-md hover:border-indigo-400/60 transition flex flex-col justify-between gap-3">
+                      <div class="flex items-center justify-between gap-2 w-full">
+                        <span class="px-2.5 py-1 text-xs font-bold text-white rounded-lg" style="background-color:${esc(c.color)}">${esc(c.code)}</span>
+                        <i data-lucide="chevron-right" class="w-4 h-4 text-muted"></i>
+                      </div>
+                      <div>
+                        <div class="font-bold text-sm">${esc(c.name)}</div>
+                        <div class="text-xs text-muted mt-1">${pdfCount} PDF/File${pdfCount === 1 ? '' : 's'} • ${courseNotes.length - pdfCount} Written Note${(courseNotes.length - pdfCount) === 1 ? '' : 's'}</div>
+                      </div>
+                    </button>
+                  `;
+                }).join('')}
+                <button type="button" data-action="open-note-course" data-course="general" class="p-4 rounded-2xl subtle border border-theme text-left hover:shadow-md hover:border-indigo-400/60 transition flex flex-col justify-between gap-3">
+                  <div class="flex items-center justify-between gap-2 w-full">
+                    <span class="px-2.5 py-1 text-xs font-bold rounded-lg surface border border-theme">GENERAL</span>
+                    <i data-lucide="chevron-right" class="w-4 h-4 text-muted"></i>
+                  </div>
+                  <div>
+                    <div class="font-bold text-sm">General &amp; Other Notes</div>
+                    <div class="text-xs text-muted mt-1">${generalNotes.length} item${generalNotes.length === 1 ? '' : 's'}</div>
+                  </div>
+                </button>
+              </div>
+            </div>
+          `;
+        }
+
+        const isGeneral = ui.selectedNoteCourseId === 'general';
+        const activeCourse = isGeneral ? null : getCourse(ui.selectedNoteCourseId);
+        const list = state.notes.filter(n => {
+          if (isGeneral ? !!n.courseId : n.courseId !== ui.selectedNoteCourseId) return false;
+          if (ui.noteTypeFilter === 'text' && n.fileId) return false;
+          if (ui.noteTypeFilter === 'file' && !n.fileId) return false;
+          return true;
+        });
+
         return `
           <div class="surface border border-theme rounded-2xl p-5 card-pad flex flex-col gap-4">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h1 class="text-xl font-bold">Notes</h1>
-                <p class="text-xs text-muted">Capture lecture summaries, exam formulas, and quick thoughts.</p>
+              <div class="flex items-center gap-3">
+                <button type="button" data-action="open-note-course" data-course="" class="p-2 rounded-xl subtle hover:opacity-80" title="Back to all courses">
+                  <i data-lucide="arrow-left" class="w-4 h-4"></i>
+                </button>
+                <div>
+                  <h1 class="text-xl font-bold">${activeCourse ? esc(activeCourse.code + ' — ' + activeCourse.name) : 'General Notes & PDFs'}</h1>
+                  <p class="text-xs text-muted">All PDFs, Pages files, and written notes for this subject.</p>
+                </div>
               </div>
               <button type="button" data-action="open-add" data-kind="note" class="btn-accent px-3.5 py-2 rounded-xl text-sm font-medium flex items-center gap-1.5 self-start sm:self-auto">
-                <i data-lucide="plus" class="w-4 h-4"></i> New Note
+                <i data-lucide="plus" class="w-4 h-4"></i> Add Note / PDF
               </button>
             </div>
+
+            <div class="flex items-center gap-1 p-1 rounded-xl subtle text-xs self-start">
+              ${[{v:'all',l:'All'},{v:'file',l:'PDFs & Files'},{v:'text',l:'Written Notes'}].map(t => `
+                <button type="button" data-action="note-type-filter" data-val="${t.v}" class="px-2.5 py-1 rounded-lg font-medium ${ui.noteTypeFilter === t.v ? 'surface shadow-xs' : 'text-muted'}">${t.l}</button>
+              `).join('')}
+            </div>
+
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-              ${list.length === 0 ? `<div class="col-span-full py-10 text-center text-sm text-muted">No notes yet. Create one to get started!</div>` : list.map(n => `
+              ${list.length === 0 ? `<div class="col-span-full py-10 text-center text-sm text-muted">No PDFs or notes in this subject yet. Click <strong>+ Add Note / PDF</strong> above to upload one.</div>` : list.map(n => `
                 <div class="p-4 rounded-xl subtle flex flex-col justify-between gap-3">
                   <div>
                     <div class="flex items-start justify-between gap-2">
-                      <div class="font-semibold text-sm">${esc(n.title)}</div>
+                      <div class="font-semibold text-sm flex items-center gap-2 min-w-0">
+                        ${n.fileId ? `<i data-lucide="file-text" class="w-4 h-4 shrink-0" style="color: var(--accent)"></i>` : ''}
+                        <span class="truncate">${esc(n.title)}</span>
+                      </div>
                       <div class="flex items-center gap-1 shrink-0">
                         <button type="button" data-action="toggle-pin-note" data-id="${esc(n.id)}" class="p-1 rounded hover:bg-black/10 ${n.pinned ? 'text-amber-500' : 'text-muted'}" title="Pin note">
                           <i data-lucide="pin" class="w-3.5 h-3.5"></i>
@@ -1143,11 +1420,22 @@
                         <button type="button" data-action="delete-item" data-kind="note" data-id="${esc(n.id)}" class="p-1 rounded hover:bg-rose-500/15 text-rose-500"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
                       </div>
                     </div>
-                    <p class="text-xs text-muted mt-2 whitespace-pre-line">${esc(n.content)}</p>
+                    ${n.fileId ? `
+                      <div class="mt-2 p-2.5 rounded-lg surface border border-theme flex items-center justify-between gap-2 text-xs">
+                        <div class="min-w-0">
+                          <div class="font-medium truncate">${esc(n.fileName || 'Attachment')}</div>
+                          <div class="text-[11px] text-muted">${esc((n.fileExt || 'FILE').toUpperCase())} ${n.fileSize ? '• ' + formatBytes(n.fileSize) : ''}</div>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                          <button type="button" data-action="preview-note-file" data-id="${esc(n.id)}" class="px-2.5 py-1 rounded-lg btn-accent font-medium">View</button>
+                          <button type="button" data-action="download-note-file" data-id="${esc(n.id)}" class="px-2 py-1 rounded-lg subtle border border-theme font-medium" title="Download"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+                        </div>
+                      </div>
+                    ` : ''}
+                    ${n.content ? `<p class="text-xs text-muted mt-2 whitespace-pre-line">${esc(n.content)}</p>` : ''}
                   </div>
                   <div class="flex items-center justify-between gap-2 pt-2 border-t border-theme text-[11px] text-muted">
                     <div class="flex items-center gap-1.5 flex-wrap">
-                      ${courseBadge(n.courseId)}
                       ${(n.tags || []).map(tag => `<span class="px-1.5 py-0.5 rounded surface border border-theme">#${esc(tag)}</span>`).join('')}
                     </div>
                     <span>${esc(n.updated || '')}</span>
@@ -1252,6 +1540,169 @@
             }
           </div>
         `;
+      }
+
+      function renderActivityView() {
+        const profilesList = Object.values(store.profiles);
+        const totalNotes = profilesList.reduce((acc, p) => acc + ((p.data.notes || []).length), 0);
+        const totalFiles = profilesList.reduce((acc, p) => acc + ((p.data.notes || []).filter(n => n.fileId).length), 0);
+        const logs = store.activityLog.filter(a => ui.activityUserFilter === 'all' || a.profileId === ui.activityUserFilter);
+
+        return `
+          <div class="surface border border-theme rounded-2xl p-5 card-pad flex flex-col gap-5">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h1 class="text-xl font-bold">Users &amp; Activity Monitor</h1>
+                <p class="text-xs text-muted">See active users and actions locally or across all devices via Firebase Cloud Sync.</p>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <button type="button" id="openProfilesFromActivityBtn" class="btn-accent px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5">
+                  <i data-lucide="user-plus" class="w-4 h-4"></i> Manage Profiles
+                </button>
+                <button type="button" data-action="clear-activity-log" class="px-3 py-2 rounded-xl text-xs font-medium surface border border-theme hover:opacity-80">Clear Log</button>
+              </div>
+            </div>
+
+            <!-- Stats -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div class="p-3.5 rounded-xl subtle">
+                <div class="text-xs text-muted">Total Users / Profiles</div>
+                <div class="text-2xl font-bold mt-1">${profilesList.length}</div>
+              </div>
+              <div class="p-3.5 rounded-xl subtle">
+                <div class="text-xs text-muted">Active Profile</div>
+                <div class="text-lg font-bold mt-1 truncate">${esc(state.settings.userName || 'User')}</div>
+              </div>
+              <div class="p-3.5 rounded-xl subtle">
+                <div class="text-xs text-muted">Logged Actions</div>
+                <div class="text-2xl font-bold mt-1">${store.activityLog.length}</div>
+              </div>
+              <div class="p-3.5 rounded-xl subtle">
+                <div class="text-xs text-muted">Notes / Uploaded Files</div>
+                <div class="text-2xl font-bold mt-1">${totalNotes} <span class="text-xs font-normal text-muted">(${totalFiles} files)</span></div>
+              </div>
+            </div>
+
+            <!-- Profiles Directory -->
+            <div>
+              <h2 class="text-sm font-bold mb-2">Registered Profiles</h2>
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                ${profilesList.map(p => {
+                  const isCurrent = p.id === store.activeProfileId;
+                  const tasksCount = (p.data.tasks || []).length;
+                  const notesCount = (p.data.notes || []).length;
+                  return `
+                    <div class="p-3.5 rounded-xl subtle flex items-center justify-between gap-3 ${isCurrent ? 'ring-2 ring-indigo-500' : ''}">
+                      <div class="flex items-center gap-2.5 min-w-0">
+                        <span class="w-8 h-8 rounded-full btn-accent text-xs font-bold flex items-center justify-center shrink-0">${esc((p.name || 'U').charAt(0).toUpperCase())}</span>
+                        <div class="min-w-0">
+                          <div class="text-sm font-semibold truncate">${esc(p.name)} ${isCurrent ? '<span class="text-[10px] badge-accent px-1.5 py-0.5 rounded-full ml-1">Active</span>' : ''}</div>
+                          <div class="text-[11px] text-muted truncate">${tasksCount} tasks • ${notesCount} notes</div>
+                        </div>
+                      </div>
+                      ${!isCurrent ? `<button type="button" data-action="switch-profile" data-id="${esc(p.id)}" class="px-2.5 py-1 rounded-lg surface border border-theme text-xs font-medium shrink-0">Switch</button>` : ''}
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+
+            <!-- Live Cross-Device Cloud Sync (Owner Analytics) -->
+            <div class="p-4 rounded-2xl subtle border border-theme flex flex-col gap-3">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <div class="text-sm font-bold flex items-center gap-2"><i data-lucide="cloud" class="w-4 h-4" style="color: var(--accent)"></i> Live Multi-Device User Tracking (Optional)</div>
+                  <div class="text-xs text-muted">Paste a free Firebase Realtime Database URL to see everyone using your hosted app across phones &amp; laptops.</div>
+                </div>
+                <button type="button" data-action="sync-cloud" class="btn-accent px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0">Refresh Live Cloud Data</button>
+              </div>
+              <form id="cloudConfigForm" class="flex flex-col sm:flex-row gap-2">
+                <input name="cloudUrl" type="url" value="${esc(getCloudUrl())}" placeholder="https://your-project-default-rtdb.firebaseio.com" class="flex-1 px-3 py-1.5 text-xs rounded-xl surface border border-theme" />
+                <button type="submit" class="px-3 py-1.5 rounded-xl text-xs font-semibold surface border border-theme hover:opacity-80">Save Cloud URL</button>
+              </form>
+              ${ui.cloudStatus ? `<div class="text-[11px] text-muted">${esc(ui.cloudStatus)}</div>` : ''}
+              ${ui.cloudUsers ? `
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-theme">
+                  <div class="p-3 rounded-xl surface border border-theme">
+                    <div class="text-xs font-bold mb-1">Live Cloud Users (${ui.cloudUsers.length})</div>
+                    <div class="flex flex-col gap-1 max-h-40 overflow-y-auto text-xs">
+                      ${ui.cloudUsers.map(u => `<div class="flex justify-between gap-2"><span class="font-medium truncate">${esc(u.name || 'User')}</span><span class="text-muted text-[11px] shrink-0">${u.lastAction ? esc(u.lastAction) : ''}</span></div>`).join('') || '<div class="text-muted">No cloud users yet.</div>'}
+                    </div>
+                  </div>
+                  <div class="p-3 rounded-xl surface border border-theme">
+                    <div class="text-xs font-bold mb-1">Live Cloud Activity (${(ui.cloudActivity || []).length})</div>
+                    <div class="flex flex-col gap-1 max-h-40 overflow-y-auto text-xs">
+                      ${(ui.cloudActivity || []).slice(0, 20).map(a => `<div class="truncate"><strong>${esc(a.userName)}</strong>: ${esc(a.action)} ${a.detail ? '(' + esc(a.detail) + ')' : ''}</div>`).join('') || '<div class="text-muted">No cloud activity yet.</div>'}
+                    </div>
+                  </div>
+                </div>
+              ` : ''}
+            </div>
+
+            <!-- Activity Feed -->
+            <div class="flex flex-col gap-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-sm font-bold">Recent Activity Feed</h2>
+                <select id="activityUserSelect" class="px-2.5 py-1 text-xs rounded-lg surface border border-theme">
+                  <option value="all">All Users</option>
+                  ${profilesList.map(p => `<option value="${esc(p.id)}" ${ui.activityUserFilter === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+                </select>
+              </div>
+              <div class="flex flex-col gap-1.5 max-h-[360px] overflow-y-auto">
+                ${logs.length === 0 ? `<div class="py-6 text-center text-xs text-muted">No activity recorded yet.</div>` : logs.map(a => `
+                  <div class="p-2.5 rounded-xl subtle flex items-center justify-between gap-3 text-xs">
+                    <div class="min-w-0">
+                      <span class="font-semibold">${esc(a.userName)}</span>
+                      <span class="text-muted"> — ${esc(a.action)}</span>
+                      ${a.detail ? `<span class="font-medium">: ${esc(a.detail)}</span>` : ''}
+                    </div>
+                    <span class="text-[11px] text-muted shrink-0">${new Date(a.ts).toLocaleString()}</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      function openProfilesModal() {
+        const profilesList = Object.values(store.profiles);
+        openModal('User Profiles', `
+          <div class="flex flex-col gap-4">
+            <div class="flex flex-col gap-2">
+              ${profilesList.map(p => {
+                const isCurrent = p.id === store.activeProfileId;
+                return `
+                  <div class="p-3 rounded-xl subtle flex items-center justify-between gap-2 ${isCurrent ? 'ring-2 ring-indigo-500' : ''}">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                      <span class="w-8 h-8 rounded-full btn-accent text-xs font-bold flex items-center justify-center shrink-0">${esc((p.name || 'U').charAt(0).toUpperCase())}</span>
+                      <div class="min-w-0">
+                        <div class="text-sm font-semibold truncate">${esc(p.name)}</div>
+                        <div class="text-[11px] text-muted truncate">${esc((p.data.settings && p.data.settings.subtitle) || 'Student Hub')}</div>
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      ${isCurrent ? `<span class="px-2 py-0.5 text-[11px] rounded-full badge-accent font-semibold">Active</span>` : `<button type="button" data-action="switch-profile" data-id="${esc(p.id)}" class="px-3 py-1 rounded-lg btn-accent text-xs font-medium">Switch</button>`}
+                      ${profilesList.length > 1 ? `<button type="button" data-action="delete-profile" data-id="${esc(p.id)}" class="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500" title="Delete profile"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : ''}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+
+            <form id="newProfileForm" class="border-t border-theme pt-3 flex flex-col gap-3">
+              <div class="text-xs font-semibold uppercase tracking-wider text-muted">Create New Profile</div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input name="name" required placeholder="Your Name (e.g. Krishna)" class="px-3 py-2 text-sm rounded-xl border border-theme subtle" />
+                <input name="subtitle" placeholder="Semester / Branch (optional)" class="px-3 py-2 text-sm rounded-xl border border-theme subtle" />
+              </div>
+              <label class="flex items-center gap-2 text-xs text-muted cursor-pointer">
+                <input type="checkbox" name="starter" checked class="w-4 h-4 rounded" /> Include sample courses &amp; timetable to start
+              </label>
+              <button type="submit" class="btn-accent py-2 rounded-xl text-sm font-semibold">Create &amp; Switch Profile</button>
+            </form>
+          </div>
+        `);
       }
 
       // Modal Builders (Add / Edit / Customize)
@@ -1398,17 +1849,23 @@
               <button type="submit" class="btn-accent py-2.5 rounded-xl text-sm font-semibold mt-1">${isEdit ? 'Save Book' : 'Add Book'}</button>
             </form>
           `;
-        } else if (kind === 'note') {
+        } else if (kind === 'note' || kind === 'noteFile') {
+          const isFileUpload = kind === 'noteFile' || !!item.fileId;
           formHtml = `
             <form id="itemForm" data-kind="note" data-id="${esc(id || '')}" class="flex flex-col gap-3">
-              <div><label class="text-xs font-medium text-muted">Title</label><input name="title" required value="${esc(item.title || '')}" class="mt-1 w-full px-3 py-2 text-sm rounded-xl border border-theme subtle" /></div>
+              <div><label class="text-xs font-medium text-muted">Title</label><input name="title" id="noteTitleInput" required value="${esc(item.title || '')}" placeholder="e.g. Unit 3 Graph Theory PDF" class="mt-1 w-full px-3 py-2 text-sm rounded-xl border border-theme subtle" /></div>
               <div class="grid grid-cols-2 gap-3">
-                <div><label class="text-xs font-medium text-muted">Course</label><select name="courseId" class="mt-1 w-full px-3 py-2 text-sm rounded-xl border border-theme subtle">${courseOptionsHTML(item.courseId)}</select></div>
-                <div><label class="text-xs font-medium text-muted">Tags (comma separated)</label><input name="tags" value="${esc((item.tags || []).join(', '))}" placeholder="exam, formulas" class="mt-1 w-full px-3 py-2 text-sm rounded-xl border border-theme subtle" /></div>
+                <div><label class="text-xs font-medium text-muted">Course / Subject</label><select name="courseId" class="mt-1 w-full px-3 py-2 text-sm rounded-xl border border-theme subtle">${courseOptionsHTML(item.courseId || (ui.selectedNoteCourseId && ui.selectedNoteCourseId !== 'general' ? ui.selectedNoteCourseId : (ui.selectedCourseId !== 'all' ? ui.selectedCourseId : '')))}</select></div>
+                <div><label class="text-xs font-medium text-muted">Tags (comma separated)</label><input name="tags" value="${esc((item.tags || []).join(', '))}" placeholder="pdf, unit3, exam" class="mt-1 w-full px-3 py-2 text-sm rounded-xl border border-theme subtle" /></div>
               </div>
-              <div><label class="text-xs font-medium text-muted">Content</label><textarea name="content" rows="5" required class="mt-1 w-full px-3 py-2 text-sm rounded-xl border border-theme subtle">${esc(item.content || '')}</textarea></div>
+              <div>
+                <label class="text-xs font-medium text-muted">Attach PDF, Pages, Doc, or Text Note ${isFileUpload ? '' : '(optional)'}</label>
+                <input type="file" id="noteFileInput" accept=".pdf,.pages,.doc,.docx,.txt,.md,.rtf,.png,.jpg,.jpeg" class="mt-1 w-full text-xs file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100" />
+                ${item.fileName ? `<div class="text-[11px] text-muted mt-1">Current file: <strong>${esc(item.fileName)}</strong></div>` : ''}
+              </div>
+              <div><label class="text-xs font-medium text-muted">Written Notes / Summary</label><textarea name="content" rows="4" ${isFileUpload ? '' : 'required'} placeholder="Write notes or short summary of the uploaded file..." class="mt-1 w-full px-3 py-2 text-sm rounded-xl border border-theme subtle">${esc(item.content || '')}</textarea></div>
               <label class="flex items-center gap-2 text-xs font-medium cursor-pointer"><input type="checkbox" name="pinned" ${item.pinned ? 'checked' : ''} class="w-4 h-4 rounded" /> Pin to Dashboard</label>
-              <button type="submit" class="btn-accent py-2.5 rounded-xl text-sm font-semibold mt-1">${isEdit ? 'Save Note' : 'Create Note'}</button>
+              <button type="submit" class="btn-accent py-2.5 rounded-xl text-sm font-semibold mt-1">${isEdit ? 'Save Note' : 'Save Note / Upload'}</button>
             </form>
           `;
         } else if (kind === 'link') {
@@ -1577,6 +2034,76 @@
             saveState();
             renderMain();
           }
+        } else if (action === 'open-note-course') {
+          ui.selectedNoteCourseId = btn.dataset.course || null;
+          renderMain();
+        } else if (action === 'sync-cloud') {
+          fetchCloudDashboard();
+        } else if (action === 'note-type-filter') {
+          ui.noteTypeFilter = btn.dataset.val;
+          renderMain();
+        } else if (action === 'switch-profile') {
+          const pid = btn.dataset.id;
+          if (store.profiles[pid]) {
+            store.activeProfileId = pid;
+            state = store.profiles[pid].data;
+            ui.selectedCourseId = 'all';
+            logActivity('Switched Profile', store.profiles[pid].name);
+            applyTheme();
+            closeModal();
+            renderNav();
+            renderMain();
+            showToast('Switched to ' + store.profiles[pid].name);
+          }
+        } else if (action === 'delete-profile') {
+          const pid = btn.dataset.id;
+          const keys = Object.keys(store.profiles);
+          if (keys.length > 1 && store.profiles[pid]) {
+            const name = store.profiles[pid].name;
+            delete store.profiles[pid];
+            if (store.activeProfileId === pid) {
+              store.activeProfileId = Object.keys(store.profiles)[0];
+              state = store.profiles[store.activeProfileId].data;
+            }
+            logActivity('Deleted Profile', name);
+            applyTheme();
+            openProfilesModal();
+            renderNav();
+            renderMain();
+            showToast('Profile removed');
+          }
+        } else if (action === 'clear-activity-log') {
+          store.activityLog = [];
+          saveState();
+          renderMain();
+          showToast('Activity log cleared');
+        } else if (action === 'preview-note-file') {
+          const n = state.notes.find(x => x.id === btn.dataset.id);
+          if (n && n.fileId) {
+            getUploadedFile(n.fileId).then(f => {
+              if (!f || !f.dataUrl) { showToast('File not found in browser storage'); return; }
+              if (f.mime === 'application/pdf') {
+                openModal(n.title, `<iframe src="${f.dataUrl}" class="w-full h-[70vh] rounded-xl border border-theme"></iframe>`);
+              } else if (f.mime && f.mime.startsWith('image/')) {
+                openModal(n.title, `<img src="${f.dataUrl}" alt="${esc(n.title)}" class="max-w-full h-auto rounded-xl mx-auto" />`);
+              } else if (f.textPreview) {
+                openModal(n.title, `<pre class="text-xs whitespace-pre-wrap p-3 rounded-xl subtle max-h-[65vh] overflow-y-auto">${esc(f.textPreview)}</pre>`);
+              } else {
+                openModal(n.title, `<div class="text-sm text-muted py-4 text-center">Preview isn't supported for <strong>.${esc(n.fileExt || 'file')}</strong> in the browser—click Download to open it in Pages/Word.<div class="mt-4"><button type="button" data-action="download-note-file" data-id="${esc(n.id)}" class="btn-accent px-4 py-2 rounded-xl text-sm font-semibold">Download ${esc(n.fileName)}</button></div></div>`);
+              }
+            });
+          }
+        } else if (action === 'download-note-file') {
+          const n = state.notes.find(x => x.id === btn.dataset.id);
+          if (n && n.fileId) {
+            getUploadedFile(n.fileId).then(f => {
+              if (!f || !f.dataUrl) { showToast('File not found'); return; }
+              const a = document.createElement('a');
+              a.href = f.dataUrl;
+              a.download = n.fileName || 'note-file';
+              a.click();
+            });
+          }
         } else if (action === 'copy-url') {
           const url = btn.dataset.url;
           if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1584,6 +2111,8 @@
           } else {
             fallbackCopy(url);
           }
+        } else if (btn.id === 'openProfilesFromActivityBtn') {
+          openProfilesModal();
         }
       });
 
@@ -1602,7 +2131,7 @@
           const t = state.tasks.find(x => x.id === el.dataset.id);
           if (t) {
             t.done = el.checked;
-            saveState();
+            logActivity(t.done ? 'Completed Task' : 'Reopened Task', t.title);
             renderNav();
             renderMain();
           }
@@ -1612,6 +2141,14 @@
             s.completed = el.checked;
             saveState();
             renderMain();
+          }
+        } else if (el.id === 'activityUserSelect') {
+          ui.activityUserFilter = el.value;
+          renderMain();
+        } else if (el.id === 'noteFileInput' && el.files && el.files[0]) {
+          const titleEl = document.getElementById('noteTitleInput');
+          if (titleEl && !titleEl.value.trim()) {
+            titleEl.value = el.files[0].name.replace(/\.[^/.]+$/, '');
           }
         } else if (el.id === 'importDataInput' && el.files && el.files[0]) {
           const reader = new FileReader();
@@ -1648,6 +2185,36 @@
             data.pinned = !!form.querySelector('[name="pinned"]').checked;
             data.tags = (data.tags || '').split(',').map(s => s.trim()).filter(Boolean);
             data.updated = new Date().toISOString().slice(0, 10);
+            const fileInput = form.querySelector('#noteFileInput');
+            if (fileInput && fileInput.files && fileInput.files[0]) {
+              const file = fileInput.files[0];
+              const fId = uid('file');
+              data.fileId = fId;
+              data.fileName = file.name;
+              data.fileSize = file.size;
+              data.fileExt = (file.name.split('.').pop() || '').toLowerCase();
+              const reader = new FileReader();
+              reader.onload = async () => {
+                let textPreview = '';
+                if (file.type.startsWith('text/') || ['md', 'txt', 'csv'].includes(data.fileExt)) {
+                  try { textPreview = await file.text(); } catch (err) {}
+                }
+                await saveUploadedFile(fId, { dataUrl: reader.result, mime: file.type, textPreview });
+                if (id) {
+                  const idx = state.notes.findIndex(x => x.id === id);
+                  if (idx !== -1) state.notes[idx] = { ...state.notes[idx], ...data };
+                } else {
+                  state.notes.unshift({ id: uid('note'), ...data });
+                }
+                logActivity('Uploaded Note File', `${data.title} (${file.name})`);
+                closeModal();
+                renderNav();
+                renderMain();
+                showToast('Note file saved');
+              };
+              reader.readAsDataURL(file);
+              return;
+            }
           }
           if (kind === 'link') {
             data.pinned = !!form.querySelector('[name="pinned"]').checked;
@@ -1665,11 +2232,50 @@
             const defaults = kind === 'task' ? { done: false } : kind === 'syllabus' ? { completed: false } : {};
             arr.unshift({ id: uid(kind), ...defaults, ...data });
           }
-          saveState();
+          logActivity(id ? `Updated ${kind}` : `Added ${kind}`, data.title || data.name || data.unit || '');
           closeModal();
           renderNav();
           renderMain();
           showToast(id ? 'Updated successfully' : 'Added to Helper');
+        } else if (e.target.id === 'newProfileForm') {
+          e.preventDefault();
+          const form = e.target;
+          const fd = new FormData(form);
+          const name = (fd.get('name') || '').trim();
+          if (!name) return;
+          const subtitle = (fd.get('subtitle') || '').trim() || 'Student Hub';
+          const useStarter = !!form.querySelector('[name="starter"]').checked;
+          const pid = uid('prof');
+          const base = getDefaultState();
+          if (!useStarter) {
+            base.courses = [];
+            base.tasks = [];
+            base.timetable = [];
+            base.notes = [];
+            base.books = [];
+            base.syllabus = [];
+            base.tutSheets = [];
+            base.links = [];
+          }
+          base.settings.userName = name;
+          base.settings.subtitle = subtitle;
+          store.profiles[pid] = { id: pid, name, createdAt: new Date().toISOString(), lastActive: new Date().toISOString(), data: base };
+          store.activeProfileId = pid;
+          state = base;
+          ui.selectedCourseId = 'all';
+          logActivity('Created Profile', name);
+          applyTheme();
+          closeModal();
+          renderNav();
+          renderMain();
+          showToast('Welcome, ' + name + '!');
+        } else if (e.target.id === 'cloudConfigForm') {
+          e.preventDefault();
+          const url = (new FormData(e.target).get('cloudUrl') || '').trim();
+          store.cloudUrl = url;
+          saveState();
+          showToast(url ? 'Cloud URL saved' : 'Cloud URL cleared');
+          if (url) fetchCloudDashboard();
         } else if (e.target.id === 'customizeForm') {
           e.preventDefault();
           const form = e.target;
@@ -1760,7 +2366,12 @@
         renderMain();
       });
       document.getElementById('quickAddBtn').addEventListener('click', () => openItemModal('quick'));
+      document.getElementById('profileBtn').addEventListener('click', openProfilesModal);
       document.getElementById('customizeBtn').addEventListener('click', openCustomizeModal);
+      document.getElementById('mainContent').addEventListener('click', (e) => {
+        if (e.target.closest('#openProfilesFromActivityBtn')) openProfilesModal();
+        if (e.target.closest('#hubCustomizeCardBtn')) openCustomizeModal();
+      });
       document.getElementById('sidebarAddCourseBtn').addEventListener('click', () => openItemModal('course'));
       document.getElementById('modalCloseBtn').addEventListener('click', closeModal);
       document.getElementById('appModalBackdrop').addEventListener('click', closeModal);
@@ -1774,10 +2385,5 @@
       renderMain();
     })();
   </script>
-  <script>
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js');
-  }
-</script>
 </body>
 </html>
